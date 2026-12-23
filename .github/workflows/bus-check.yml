@@ -1,10 +1,10 @@
 name: 아침 버스 도착정보 확인
 
+# 폰 버튼·GitHub 앱에서 직접 실행하거나 bus-schedule.yml 이 호출한다.
+# 여기에 schedule 을 넣지 말 것: 예약이 있는 워크플로는 저장소에 60일간 변경이 없으면
+# GitHub이 통째로 비활성화하므로 폰 버튼까지 함께 멈춘다.
 on:
-  schedule:
-    # 목표 도착 06:20 KST. GitHub Actions schedule은 보통 수 분~1시간 지연되므로
-    # 관측된 지연(약 1시간)을 감안해 1시간 앞당겨 설정: 05:20 KST(UTC+9) = 전날 20:20 UTC
-    - cron: "20 20 * * *"
+  workflow_call:
   workflow_dispatch:
     inputs:
       debug:
@@ -12,15 +12,19 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
 jobs:
   check-bus-arrival:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: 저장소 체크아웃
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Python 설정
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 

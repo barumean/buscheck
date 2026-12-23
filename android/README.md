@@ -8,7 +8,7 @@
 - 네트워크: `HttpURLConnection` + `org.json` (외부 네트워크 라이브러리 없음)
 - 조회 로직: 저장소 루트의 `scripts/check_bus_arrival.py` 와 동일
   (응답 언랩 → `msgHeader.resultCode` 확인 → `busArrivalList`에서 `routeName` 일치 →
-   `staOrder` 최소 → `predictTimeSec1`을 분으로 변환)
+   `staOrder` 최소 → 첫 번째·두 번째 버스의 도착 시간을 분으로 변환)
 - 등록 노선: `app/src/main/java/com/barumean/buscheck/BusModels.kt` 의 `BUS_LIST`
   (저장소 `config/buses.json` 과 동일)
 
@@ -35,12 +35,20 @@
    ⚠️ 이 방식으로 빌드한 APK에는 키가 포함되므로, 그 APK를 불특정 다수에게
    배포하지 마세요(내 기기용/가족용 정도로만).
 
+## 빌드된 APK 받기 (설치만 할 때)
+
+GitHub → **Actions → 테스트 및 APK 빌드** → 최근 성공한 실행 → **Artifacts** 의
+`buscheck-debug-apk` 를 내려받아 압축을 풀면 `app-debug.apk` 가 있습니다(로그인 필요).
+인증키는 들어 있지 않으니 앱에서 입력하세요.
+
+빌드할 때마다 서명이 달라지므로, 새 APK 설치가 거부되면 기존 앱을 지우고 설치하세요
+(인증키를 다시 입력해야 합니다).
+
 ## Android Studio 로 빌드
 
 1. Android Studio → **Open** → 이 저장소의 `android/` 폴더 선택
 2. 최초 **Gradle Sync** 를 기다립니다.
-   - Gradle 래퍼(jar)가 없다는 안내가 나오면 Android Studio가 자동으로
-     내려받아 구성합니다. (CLI로 하려면 `android/` 에서 `gradle wrapper` 한 번 실행)
+   - 명령줄에서는 `android/` 에서 `./gradlew assembleDebug` 로 빌드합니다.
 3. 기기/에뮬레이터 연결 후 ▶ **Run** 으로 실행
 4. 배포용 파일 만들기:
    - 디버그 APK: 메뉴 **Build → Build Bundle(s) / APK(s) → Build APK(s)**

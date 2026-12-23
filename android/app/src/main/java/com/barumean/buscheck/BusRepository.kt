@@ -38,8 +38,8 @@ object BusRepository {
         }
         try {
             val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.bufferedReader()?.use { it.readText() }?.trim() ?: return null
+            if (code !in 200..299) throw RuntimeException("HTTP $code")
+            val text = conn.inputStream?.bufferedReader()?.use { it.readText() }?.trim() ?: return null
             // 인증키 오류 등에서는 JSON 대신 XML 오류 문서가 오기도 한다.
             if (text.startsWith("<")) {
                 throw RuntimeException("인증키/요청 오류(비정상 응답)")
@@ -75,8 +75,10 @@ object BusRepository {
         val body = unwrap(data)
         val header = body.optJSONObject("msgHeader")
         val resultCode = header?.opt("resultCode")?.toString()
-        if (resultCode != null && resultCode != "0" && resultCode != "200") {
-            val detail = header.opt("resultMessage") ?: resultCode
+        // 결과 없음: 지금 도착 예정인 버스가 없는 정상 응답
+        if (resultCode == "4") return "도착 예정 버스 없음"
+        if (resultCode != "0" && resultCode != "200") {
+            val detail = header?.opt("resultMessage") ?: resultCode ?: "알 수 없는 응답"
             return "조회 실패 ($detail)"
         }
         val items = extractList(body.optJSONObject("msgBody"), "busArrivalList", "busArrivalItem")
@@ -86,18 +88,25 @@ object BusRepository {
         return formatArrival(best)
     }
 
+    /** nth번째 차량의 도착까지 남은 분. 초 단위 값이 없으면 분 단위 값을 쓴다. */
+    private fun predictedMinutes(item: JSONObject, nth: Int): Int? {
+        val seconds = item.optInt("predictTimeSec$nth", 0)
+        if (seconds > 0) return ceil(seconds / 60.0).toInt()
+        return item.optInt("predictTime$nth", 0).takeIf { it > 0 }
+    }
+
     private fun formatArrival(item: JSONObject): String {
-        val flag = item.optString("flag").trim()
-        if (flag.isNotEmpty() && listOf("종료", "출발대기", "회차").any { flag.contains(it) }) {
-            return flag
-        }
-        val seconds = when (val sec = item.opt("predictTimeSec1")) {
-            is Number -> sec.toInt()
-            is String -> sec.toIntOrNull() ?: 0
-            else -> 0
-        }
-        if (seconds <= 0) return "도착 정보 없음"
-        val minutes = ceil(seconds / 60.0).toInt()
-        return if (minutes <= 0) "곧 도착" else "${minutes}분 후 도착예정"
+        // flag: RUN/PASS=운행중, STOP=운행종료, WAIT=회차지대기
+        val flag = item.optString("flag").trim().uppercase()
+        if (flag == "STOP") return "운행 종료"
+
+        val first = predictedMinutes(item, 1)
+            ?: return if (flag == "WAIT") "회차지 대기 중" else "도착 정보 없음"
+        val notes = listOfNotNull(
+            "회차지 대기 중".takeIf { flag == "WAIT" },
+            predictedMinutes(item, 2)?.let { "다음 ${it}분" },
+        )
+        val text = "${first}분 후 도착예정"
+        return if (notes.isEmpty()) text else "$text (${notes.joinToString(", ")})"
     }
 }

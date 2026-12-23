@@ -11,6 +11,7 @@ import json
 import math
 import os
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,10 @@ STATION_SEARCH_URL = f"{BASE_URL}/busstationservice/v2/getBusStationListv2"
 
 CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "buses.json"
 REQUEST_TIMEOUT = 10
+KST = timezone(timedelta(hours=9))
+
+LOOKUP_FAILED = "조회 실패"
+STATION_FAILED = "정류소 ID 확인 실패"
 
 
 def get_service_key() -> str:
@@ -43,6 +48,17 @@ def get_station_key() -> str:
     return os.environ.get("STATION_SERVICE_KEY") or get_service_key()
 
 
+def _describe_error(exc: Exception) -> str:
+    """예외를 로그용으로 요약한다.
+
+    requests 예외 문구에는 인증키·봇 토큰이 든 전체 URL이 포함되므로 그대로 출력하지 않는다.
+    """
+    response = getattr(exc, "response", None)
+    if response is not None:
+        return f"HTTP {response.status_code}"
+    return type(exc).__name__
+
+
 def _get(url: str, params: dict[str, Any]) -> dict[str, Any] | None:
     try:
         resp = requests.get(url, params=params, timeout=REQUEST_TIMEOUT)
@@ -50,7 +66,7 @@ def _get(url: str, params: dict[str, Any]) -> dict[str, Any] | None:
         return resp.json()
     except (requests.RequestException, ValueError) as exc:
         status = getattr(getattr(exc, "response", None), "status_code", None)
-        print(f"[경고] API 요청 실패 ({url}): {exc}", file=sys.stderr)
+        print(f"[경고] API 요청 실패 ({url}): {_describe_error(exc)}", file=sys.stderr)
         if status == 403 and "busstationservice" in url:
             print(
                 "[안내] 정류소 조회 API(busstationservice)가 활용신청되지 않아 stationId 자동 "
@@ -149,28 +165,36 @@ def resolve_station_id(service_key: str, mobile_no: str, station_name: str) -> s
     return None
 
 
+def _predicted_minutes(item: dict[str, Any], nth: int) -> int | None:
+    """nth번째 차량의 도착까지 남은 분. 초 단위 값이 없으면 분 단위 값을 쓴다."""
+    for key, unit in ((f"predictTimeSec{nth}", 60), (f"predictTime{nth}", 1)):
+        try:
+            value = int(item.get(key))
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            return math.ceil(value / unit)
+    return None
+
+
 def format_arrival(item: dict[str, Any]) -> str:
-    flag = str(item.get("flag") or "").strip()
-    predict_sec = item.get("predictTimeSec1")
+    # flag: RUN/PASS=운행중, STOP=운행종료, WAIT=회차지대기
+    flag = str(item.get("flag") or "").strip().upper()
+    if flag == "STOP":
+        return "운행 종료"
 
-    if flag and any(word in flag for word in ("종료", "출발대기", "회차")):
-        return flag
+    first = _predicted_minutes(item, 1)
+    if first is None:
+        return "회차지 대기 중" if flag == "WAIT" else "도착 정보 없음"
 
-    if predict_sec in (None, "", 0):
-        return "도착 정보 없음"
-
-    try:
-        seconds = int(predict_sec)
-    except (TypeError, ValueError):
-        return "도착 정보 없음"
-
-    if seconds <= 0:
-        return "도착 정보 없음"
-
-    minutes = math.ceil(seconds / 60)
-    if minutes <= 0:
-        return "곧 도착"
-    return f"{minutes}분 후 도착예정"
+    text = f"{first}분 후 도착예정"
+    notes = []
+    if flag == "WAIT":
+        notes.append("회차지 대기 중")
+    second = _predicted_minutes(item, 2)
+    if second is not None:
+        notes.append(f"다음 {second}분")
+    return f"{text} ({', '.join(notes)})" if notes else text
 
 
 def get_arrival_info(service_key: str, station_id: str, route_name: str) -> str:
@@ -179,12 +203,14 @@ def get_arrival_info(service_key: str, station_id: str, route_name: str) -> str:
         {"serviceKey": service_key, "stationId": station_id, "format": "json"},
     )
     if not data:
-        return "조회 실패"
+        return LOOKUP_FAILED
 
     _debug_dump(f"도착정보 원문 (stationId={station_id})", data)
     body = _unwrap(data)
     msg_header = body.get("msgHeader") or {}
     result_code = msg_header.get("resultCode")
+    if result_code in (4, "4"):  # 결과 없음: 지금 도착 예정인 버스가 없는 정상 응답
+        return "도착 예정 버스 없음"
     if result_code not in (0, "0", 200, "200"):
         detail = msg_header.get("resultMessage")
         if detail is None:
@@ -194,7 +220,7 @@ def get_arrival_info(service_key: str, station_id: str, route_name: str) -> str:
                 or data.get("cmmMsgHeader", {}).get("returnAuthMsg")
                 or result_code
             )
-        return f"조회 실패 ({detail})"
+        return f"{LOOKUP_FAILED} ({detail})"
 
     items = _extract_list(body.get("msgBody"), "busArrivalList", "busArrivalItem")
     matches = [it for it in items if str(it.get("routeName", "")).strip() == route_name.strip()]
@@ -221,7 +247,7 @@ def build_rows(
             station_id = resolve_station_id(station_key, bus["mobileNo"], bus["stationName"])
 
         if not station_id:
-            arrival = "정류소 ID 확인 실패"
+            arrival = STATION_FAILED
         else:
             arrival = get_arrival_info(service_key, station_id, bus["routeName"])
 
@@ -250,8 +276,12 @@ def render_markdown_table(rows: list[dict[str, str]]) -> str:
     return "\n".join(lines)
 
 
-def render_telegram_text(rows: list[dict[str, str]]) -> str:
-    lines = ["🚌 오늘 아침 버스 도착정보"]
+def has_failure(rows: list[dict[str, str]]) -> bool:
+    return any(row["arrival"].startswith((LOOKUP_FAILED, STATION_FAILED)) for row in rows)
+
+
+def render_telegram_text(rows: list[dict[str, str]], checked_at: str) -> str:
+    lines = [f"🚌 버스 도착정보 ({checked_at} 기준)"]
     for row in rows:
         star = f" {row['favorite']}" if row["favorite"] else ""
         lines.append(
@@ -276,7 +306,8 @@ def build_telegram_token(token: str, bot_id: str | None) -> str:
     return token
 
 
-def send_telegram_message(token: str, chat_id: str, text: str, bot_id: str | None = None) -> None:
+def send_telegram_message(token: str, chat_id: str, text: str, bot_id: str | None = None) -> bool:
+    """전송에 성공하면 True."""
     token = build_telegram_token(token, bot_id)
     chat_id = chat_id.strip()
     # 토큰 값은 노출하지 않고 형태(길이/콜론 위치)만 디버그로 확인한다.
@@ -294,18 +325,24 @@ def send_telegram_message(token: str, chat_id: str, text: str, bot_id: str | Non
         body = resp.json()
         if not body.get("ok"):
             print(f"[경고] 텔레그램 전송 실패: {body}", file=sys.stderr)
-        elif DEBUG:
+            return False
+        if DEBUG:
             print("[디버그] 텔레그램 전송 성공", file=sys.stderr)
+        return True
     except (requests.RequestException, ValueError) as exc:
         detail = getattr(getattr(exc, "response", None), "text", "")
-        print(f"[경고] 텔레그램 전송 실패: {exc} {detail}".strip(), file=sys.stderr)
+        print(f"[경고] 텔레그램 전송 실패: {_describe_error(exc)} {detail}".strip(), file=sys.stderr)
+        return False
 
 
-def main() -> None:
+def main() -> int:
+    """조회와 알림이 모두 성공하면 0, 하나라도 실패하면 1을 돌려준다."""
     service_key = get_service_key()
     station_key = get_station_key()
     buses = load_config()
+    checked_at = datetime.now(KST).strftime("%H:%M")
     rows = build_rows(service_key, station_key, buses)
+    ok = not has_failure(rows)
 
     table = render_markdown_table(rows)
     print(table)
@@ -313,7 +350,7 @@ def main() -> None:
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as f:
-            f.write("## 오늘 아침 버스 도착정보\n\n")
+            f.write(f"## 버스 도착정보 ({checked_at} 기준)\n\n")
             f.write(table)
             f.write("\n")
 
@@ -321,16 +358,21 @@ def main() -> None:
     telegram_chat_id = os.environ.get("TELEGRAM_CHAT_ID")
     telegram_bot_id = os.environ.get("TELEGRAM_BOT_ID")
     if telegram_token and telegram_chat_id:
-        send_telegram_message(
-            telegram_token, telegram_chat_id, render_telegram_text(rows), telegram_bot_id
+        sent = send_telegram_message(
+            telegram_token,
+            telegram_chat_id,
+            render_telegram_text(rows, checked_at),
+            telegram_bot_id,
         )
+        ok = ok and sent
     else:
         print(
             "[안내] TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID 가 설정되지 않아 "
             "텔레그램 알림은 전송하지 않았습니다.",
             file=sys.stderr,
         )
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

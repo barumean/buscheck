@@ -60,5 +60,5 @@ class BusViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun isErrorText(text: String): Boolean =
-        text.contains("실패") || text.contains("오류") || text.contains("없음")
+        text.startsWith("조회 실패")
 }

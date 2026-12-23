@@ -1,0 +1,42 @@
+name: 테스트 및 APK 빌드
+
+on:
+  push:
+    paths: ["android/**", "scripts/**", "tests/**", "config/**", "requirements.txt", ".github/workflows/ci.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      # Gradle 캐시와 함께 gradle-wrapper.jar 가 공식 파일인지도 검증한다.
+      - uses: gradle/actions/setup-gradle@v4
+      # 인증키를 넣지 않는다: 저장소가 공개라 산출물도 공개된다. 키는 앱에서 입력한다.
+      - run: ./gradlew assembleDebug lintDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: buscheck-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk

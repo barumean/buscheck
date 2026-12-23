@@ -1,0 +1,33 @@
+name: 아침 자동 알림 (06:20)
+
+# GitHub 예약은 수십 분~수 시간 늦게 시작된다(2026년 8~10월 중간값 약 2시간 37분).
+# 그래서 03:20 KST로 일찍 예약하고, 06:20 전에 시작되면 그때까지 기다렸다가 조회한다.
+# 06:20이 지나 시작되면 바로 조회한다.
+on:
+  schedule:
+    - cron: "20 18 * * *" # 03:20 KST
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bus-schedule
+
+jobs:
+  wait:
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - name: 06:20 KST까지 대기
+        env:
+          TZ: Asia/Seoul
+          TARGET: "06:20"
+        run: |
+          remaining=$(( $(date -d "today $TARGET" +%s) - $(date +%s) ))
+          echo "현재 $(date +%H:%M), 목표 $TARGET, 남은 시간 ${remaining}초"
+          if [ "$remaining" -gt 0 ]; then sleep "$remaining"; fi
+
+  check:
+    needs: wait
+    uses: ./.github/workflows/bus-check.yml
+    secrets: inherit

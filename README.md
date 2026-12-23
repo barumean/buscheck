@@ -34,6 +34,7 @@
 | `STATION_SERVICE_KEY` | 정류소 조회 API(`busstationservice`)용 **디코딩** 인증키 | 선택 (stationId 자동 조회 시) |
 | `TELEGRAM_BOT_TOKEN` | 텔레그램 봇 토큰 (아래 2번 참고) | 선택 (알림 원할 때) |
 | `TELEGRAM_CHAT_ID` | 알림을 받을 나의 채팅 ID (아래 2번 참고) | 선택 (알림 원할 때) |
+| `TELEGRAM_BOT_ID` | 봇 토큰의 콜론 앞 숫자. `TELEGRAM_BOT_TOKEN`에 콜론 뒤 문자열만 넣었을 때만 필요 | 보통 불필요 |
 
 `BUS_SERVICE_KEY`는 반드시 **디코딩된** 키(`n/aR5AGp...==` 형태, `%2F`나 `%3D` 같은 URL 인코딩
 문자가 없는 값)를 넣어야 합니다. 코드에서 `requests` 라이브러리가 요청 시 자동으로 URL 인코딩을
@@ -67,8 +68,8 @@ Actions Summary로만 표시됩니다(생략 가능).
 6. 그 값을 `TELEGRAM_CHAT_ID` secret으로 등록
 
 이후 워크플로가 실행되면 `scripts/check_bus_arrival.py`가 두 secret이 모두 설정된 경우에만
-텔레그램으로 도착정보를 전송합니다. (`send_telegram_message` 함수, 실패해도 워크플로 자체는
-계속 진행되고 경고만 로그에 남습니다.)
+텔레그램으로 도착정보를 전송합니다. 조회나 전송이 하나라도 실패하면 Actions 실행이
+**실패(빨간색)** 로 표시됩니다. 조회에 실패해도 텔레그램 메시지는 보냅니다.
 
 ### 3. 관심 버스 등록 (`config/buses.json`)
 
@@ -79,7 +80,7 @@ Actions Summary로만 표시됩니다(생략 가능).
   "stationName": "인덕원퍼스비엘아파트.동아에코빌",
   "favorite": false,               // 즐겨타기 여부 (⭐ 표시용)
   "routeName": "1-1",              // 관심 노선번호
-  "stationId": "27109"             // GBIS 도착정보 API 호출에 쓰이는 정류소 ID
+  "stationId": "226000059"         // GBIS 내부 9자리 정류소 ID (정류소번호와 다름)
 }
 ```
 
@@ -95,7 +96,7 @@ Actions Summary로만 표시됩니다(생략 가능).
 
     ```bash
     # 정류소 조회 API 활용신청이 되어 있으면 stationId를 직접 확인할 수 있음
-    BUS_SERVICE_KEY=디코딩키 python scripts/lookup_station.py "정류소명"
+    STATION_SERVICE_KEY=디코딩키 python scripts/lookup_station.py "정류소명"
     ```
 
 #### 정류소 조회 API(busstationservice) 활용신청
@@ -117,10 +118,12 @@ API를 신청해야 합니다(신청 즉시 승인, 무료).
 
 ### GitHub Actions (자동/수동)
 
-- **자동 실행**: 매일 아침 도착정보가 오도록 예약돼 있습니다 (`.github/workflows/bus-check.yml`).
-  목표 도착 시각은 06:20(KST)이며, GitHub Actions 스케줄은 수 분~1시간까지 지연될 수 있어
-  이를 감안해 cron을 05:20(KST) 로 앞당겨 두었습니다. 실제 도착 시각을 정확히 맞추려면
-  아래 "폰에서 원탭 실행" 같은 직접 트리거를 병행하세요.
+- **자동 실행**: `.github/workflows/bus-schedule.yml` 이 매일 03:20(KST)에 예약돼 있고,
+  06:20까지 기다렸다가 조회합니다. GitHub 예약은 몇 시간씩 늦게 시작되기도 하므로 **06:20
+  도착을 보장하지 않습니다.** 정확한 시각이 필요하면
+  [`docs/mobile-trigger.md`](docs/mobile-trigger.md) 의 "매일 06:20에 자동 실행"을 쓰세요.
+  - 저장소에 60일간 변경이 없으면 GitHub이 예약을 끕니다. **Actions → 아침 자동 알림 →
+    Enable workflow** 로 다시 켤 수 있습니다. 수동 실행과 폰 버튼은 영향을 받지 않습니다.
 - **수동 실행**: GitHub 웹 또는 **GitHub Mobile 앱**에서 리포지토리 →
   **Actions → 아침 버스 도착정보 확인 → Run workflow** 로 언제든 실행할 수 있습니다.
 - **폰에서 원탭 실행**: 홈 화면 아이콘 한 번으로 실행하려면
@@ -144,6 +147,10 @@ BUS_SERVICE_KEY=디코딩키 python scripts/check_bus_arrival.py
 config/buses.json              관심 정류소·노선 등록 목록
 scripts/check_bus_arrival.py   도착정보 조회 및 표 출력 메인 스크립트
 scripts/lookup_station.py      정류소명으로 stationId를 찾는 디버그용 CLI
-.github/workflows/bus-check.yml GitHub Actions 워크플로 (스케줄 + 수동 실행)
+tests/                         단위 테스트 (python -m unittest discover -s tests)
+android/                       Android 앱
+.github/workflows/bus-check.yml     조회·알림 (수동 실행, 폰 버튼)
+.github/workflows/bus-schedule.yml  매일 아침 예약 실행
+.github/workflows/ci.yml            테스트 및 디버그 APK 빌드
 docs/mobile-trigger.md         폰 홈 화면 원탭 버튼 설정 가이드
 ```
